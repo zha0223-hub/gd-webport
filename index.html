@@ -927,6 +927,59 @@ document.addEventListener('keydown', function (e) {
   window.addEventListener('error', function(e) {
     if (e && e.message && /JSPI|WebAssembly|wasm|memory/i.test(String(e.message))) err('Runtime error: ' + e.message);
   });
+  <button onclick="exportGdSave()">Export Save</button>
+<button onclick="document.getElementById('gd-import-input').click()">Import Save</button>
+<input type="file" id="gd-import-input" accept=".dat" multiple style="display:none" onchange="importGdSave(this.files)">
+
+<script>
+  // Common save directories used in GD WASM ports
+  const SAVE_DIRS = ["/home/web_user/.local/share/GeometryDash", "/savedata", "/"];
+
+  function findSaveDir() {
+    for (const dir of SAVE_DIRS) {
+      try {
+        if (FS.analyzePath(`${dir}/CCGameManager.dat`).exists) return dir;
+      } catch (e) {}
+    }
+    return null;
+  }
+
+  function exportGdSave() {
+    if (typeof FS === "undefined") return alert("Game is still loading!");
+    const dir = findSaveDir();
+    if (!dir) return alert("No save file found yet! Play a level first.");
+
+    ["CCGameManager.dat", "CCLocalLevels.dat"].forEach(filename => {
+      try {
+        const data = FS.readFile(`${dir}/${filename}`);
+        const blob = new Blob([data], { type: "application/octet-stream" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = filename;
+        a.click();
+      } catch (e) {}
+    });
+  }
+
+  async function importGdSave(files) {
+    if (!files.length || typeof FS === "undefined") return;
+    const dir = findSaveDir() || "/home/web_user/.local/share/GeometryDash";
+    try { FS.mkdirTree(dir); } catch (e) {}
+
+    for (const file of files) {
+      if (file.name === "CCGameManager.dat" || file.name === "CCLocalLevels.dat") {
+        const buf = new Uint8Array(await file.arrayBuffer());
+        FS.writeFile(`${dir}/${file.name}`, buf);
+      }
+    }
+
+    FS.syncfs(false, function() {
+      alert("Save imported! Reloading game...");
+      location.reload();
+    });
+  }
+</script>
+
 })();
 </script>
 </body>
