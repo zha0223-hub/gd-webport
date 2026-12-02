@@ -43075,25 +43075,40 @@ function gd_js_set_no_log() {
 }
 
 function gd_js_persist_save(name, data, len) {
+  var db = null;
   try {
     var bytes = HEAPU8.slice(data, data + len);
     var nm = UTF8ToString(name);
     var req = indexedDB.open("gdwasm_saves", 1);
     req.onupgradeneeded = function() {
-      req.result.createObjectStore("files");
+      if (!req.result.objectStoreNames.contains("files")) req.result.createObjectStore("files");
     };
     req.onsuccess = function() {
+      db = req.result;
+      db.onversionchange = function() { db.close(); };
       try {
-        req.result.transaction("files", "readwrite").objectStore("files").put(bytes, nm);
+        var tx = db.transaction("files", "readwrite");
+        tx.objectStore("files").put(bytes, nm);
+        tx.oncomplete = function() { db.close(); };
+        tx.onerror = function() {
+          console.warn("[persist] save transaction failed: " + tx.error);
+          db.close();
+        };
+        tx.onabort = function() {
+          console.warn("[persist] save transaction aborted");
+          db.close();
+        };
       } catch (e) {
         console.warn("[persist] put failed: " + e);
+        try { db.close(); } catch (e2) {}
       }
     };
     req.onerror = function() {
-      console.warn("[persist] idb open failed");
+      console.warn("[persist] idb open failed: " + req.error);
     };
   } catch (e) {
     console.warn("[persist] store failed: " + e);
+    try { if (db) db.close(); } catch (e2) {}
   }
 }
 
