@@ -487,61 +487,79 @@ window.gdFirstFrame = function () {
 var gdSaveTimer = null;
 var gdLastSave = 0;
 function scheduleSave(now) {
-  if (!window.__gdRuntimeReady) return;
+  if (!window.__gdRuntimeReady || !Module._gd_request_save) return;
   if (gdSaveTimer) clearTimeout(gdSaveTimer);
   gdSaveTimer = setTimeout(function () {
     gdSaveTimer = null;
-    if (!now && Date.now() - gdLastSave < 180000) return;
+    if (!now && Date.now() - gdLastSave < 30000) return;
     gdLastSave = Date.now();
-    try { if (Module._gd_request_save) Module._gd_request_save(); } catch (e) {}
-  }, now ? 0 : 4000);
+    try { Module._gd_request_save(); } catch (e) { say('[persist] save request failed: ' + e); }
+  }, now ? 0 : 1000);
 }
+// Save during normal play as well as when the tab is closed or backgrounded.
+setInterval(function () { scheduleSave(false); }, 30000);
 document.addEventListener('visibilitychange', function () {
   if (document.hidden) scheduleSave(true);
 });
+window.addEventListener('pagehide', function () { scheduleSave(true); });
 
 function restoreSaves(then) {
-  var called = false;
-  function finish() { if (!called) { called = true; then(); } }
-  setTimeout(finish, 3000);
+  var called = false, db = null;
+  function finish() {
+    if (called) return;
+    called = true;
+    try { if (db) db.close(); } catch (e) {}
+    then();
+  }
   try {
     var req = indexedDB.open('gdwasm_saves', 1);
-    req.onupgradeneeded = function () { req.result.createObjectStore('files'); };
-    req.onerror = function () { say('[persist] idb open failed'); finish(); };
-    req.onsuccess = function () {
-      var store, keysReq;
-      try {
-        store = req.result.transaction('files', 'readonly').objectStore('files');
-        keysReq = store.getAllKeys();
-      } catch (e) { finish(); return; }
-      keysReq.onerror = finish;
-      keysReq.onsuccess = function () {
-        var keys = keysReq.result || [];
-        if (!keys.length) { finish(); return; }
-        var pending = keys.length;
-        function one() { if (--pending === 0) finish(); }
-        keys.forEach(function (k) {
-          var g = store.get(k);
-          g.onerror = one;
-          g.onsuccess = function () {
-            try {
-              if (g.result && g.result.byteLength) {
-                var s = String(k);
-                var base = s.indexOf('AppData/') === 0 ? '/' : '/Resources/';
-                var parts = s.split('/'), cur = base.replace(/\/$/, '');
-                for (var pi = 0; pi < parts.length - 1; ++pi) {
-                  cur += '/' + parts[pi];
-                  try { Module.FS.stat(cur); } catch (e2) { Module.FS.mkdir(cur); }
-                }
-                Module.FS.writeFile(base + s, new Uint8Array(g.result));
-              }
-            } catch (e) {}
-            one();
-          };
-        });
-      };
+    req.onupgradeneeded = function () {
+      if (!req.result.objectStoreNames.contains('files')) req.result.createObjectStore('files');
     };
-  } catch (e) { finish(); }
+    req.onerror = function () { say('[persist] idb open failed: ' + req.error); finish(); };
+    req.onsuccess = function () {
+      db = req.result;
+      db.onversionchange = function () { db.close(); };
+      var tx;
+      try {
+        tx = db.transaction('files', 'readonly');
+        var store = tx.objectStore('files');
+        var keysReq = store.getAllKeys();
+        keysReq.onsuccess = function () {
+          var keys = keysReq.result || [];
+          keys.forEach(function (key) {
+            var getReq = store.get(key);
+            getReq.onsuccess = function () {
+              try {
+                var value = getReq.result;
+                if (!value || !value.byteLength) return;
+                var name = String(key).replace(/^\\/+/, '');
+                var path;
+                if (name.indexOf('AppData/') === 0 || name.indexOf('Resources/') === 0) {
+                  path = '/' + name;
+                } else {
+                  path = '/Resources/' + name;
+                }
+                var slash = path.lastIndexOf('/');
+                var dir = path.slice(0, slash);
+                var parts = dir.split('/').filter(Boolean), current = '';
+                for (var i = 0; i < parts.length; i++) {
+                  current += '/' + parts[i];
+                  try { Module.FS.stat(current); }
+                  catch (e) { try { Module.FS.mkdir(current); } catch (e2) {} }
+                }
+                Module.FS.writeFile(path, value instanceof Uint8Array ? value : new Uint8Array(value));
+              } catch (e) { say('[persist] restore failed for ' + key + ': ' + e); }
+            };
+          });
+        };
+        keysReq.onerror = function () { say('[persist] could not list saved files'); };
+        tx.oncomplete = finish;
+        tx.onerror = function () { say('[persist] restore transaction failed: ' + tx.error); finish(); };
+        tx.onabort = function () { say('[persist] restore transaction aborted'); finish(); };
+      } catch (e) { say('[persist] restore setup failed: ' + e); finish(); }
+    };
+  } catch (e) { say('[persist] restore failed: ' + e); finish(); }
 }
 
 var Module = {
@@ -584,7 +602,7 @@ var Module = {
   onRuntimeInitialized: function () {
     window.__gdRuntimeReady = true;
     if (!GD_DEBUG && Module._gd_log_set) Module._gd_log_set(0);
-    if (/[?&]noauto/.test(location.search) && Module._gd_autosave_set) Module._gd_autosave_set(0);
+    if (Module._gd_autosave_set) Module._gd_autosave_set(/[?&]noauto/.test(location.search) ? 0 : 1);
     setProgress(82);
     try {
       Module.FS.chdir('/Resources');
