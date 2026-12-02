@@ -43074,8 +43074,31 @@ function gd_js_set_no_log() {
   } catch (e) {}
 }
 
+var gdPersistPending = 0;
+window.gdWaitForLocalSaves = function() {
+  return new Promise(function(resolve, reject) {
+    var started = Date.now(), idleSince = 0;
+    (function check() {
+      if (gdPersistPending === 0) {
+        if (!idleSince) idleSince = Date.now();
+        if (Date.now() - idleSince >= 500) return resolve();
+      } else {
+        idleSince = 0;
+      }
+      if (Date.now() - started > 10000) return reject(new Error("Timed out waiting for local save writes"));
+      setTimeout(check, 50);
+    })();
+  });
+};
 function gd_js_persist_save(name, data, len) {
-  var db = null;
+  var db = null, finished = false;
+  gdPersistPending++;
+  function finish() {
+    if (finished) return;
+    finished = true;
+    gdPersistPending = Math.max(0, gdPersistPending - 1);
+    try { if (db) db.close(); } catch (e) {}
+  }
   try {
     var bytes = HEAPU8.slice(data, data + len);
     var nm = UTF8ToString(name);
@@ -43089,26 +43112,27 @@ function gd_js_persist_save(name, data, len) {
       try {
         var tx = db.transaction("files", "readwrite");
         tx.objectStore("files").put(bytes, nm);
-        tx.oncomplete = function() { db.close(); };
+        tx.oncomplete = finish;
         tx.onerror = function() {
           console.warn("[persist] save transaction failed: " + tx.error);
-          db.close();
+          finish();
         };
         tx.onabort = function() {
           console.warn("[persist] save transaction aborted");
-          db.close();
+          finish();
         };
       } catch (e) {
         console.warn("[persist] put failed: " + e);
-        try { db.close(); } catch (e2) {}
+        finish();
       }
     };
     req.onerror = function() {
       console.warn("[persist] idb open failed: " + req.error);
+      finish();
     };
   } catch (e) {
     console.warn("[persist] store failed: " + e);
-    try { if (db) db.close(); } catch (e2) {}
+    finish();
   }
 }
 
