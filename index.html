@@ -296,7 +296,7 @@ html{background:#000;}body{margin:0;height:100%;color:#ddd;font-family:monospace
 </div>
 <div id="start">
   <div id="logoFly"><img src="https://cdn.jsdelivr.net/gh/monkeymonkeyohio/gd-webport@main/ref/logo.png" alt="logo" onerror="this.style.display='none'"></div>
-  <div id="loadFly"><img src="https://cdn.jsdelivr.net/gh/monkeymonkeyohio/gd-webport@main/ref/load.png" alt="load" onerror="this.parentElement.textContent='LOADING…';this.remove()"></div>
+  <div id="loadFly" role="button" tabindex="0" aria-label="Load Geometry Dash" onclick="window.gdStart && window.gdStart()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();window.gdStart && window.gdStart();}"><img src="https://cdn.jsdelivr.net/gh/monkeymonkeyohio/gd-webport@main/ref/load.png" alt="load" onerror="this.parentElement.textContent='LOADING…';this.remove()"></div>
 </div>
 
 <script>
@@ -638,7 +638,7 @@ var Module = {
 };
 
 var started = false;
-function gdStart() {
+window.gdStart = function gdStart() {
   if (started) return;
   started = true;
   window.__gdLoadStarted = true;
@@ -682,11 +682,22 @@ function gdStart() {
       });
   }
 
-  window.__loadMergedData();
-  loadModule();
-}
-
-document.getElementById('loadFly').addEventListener('click', gdStart);
+  try {
+    window.__loadMergedData().catch(function (err) {
+      started = false;
+      var ov = document.getElementById('errOverlay');
+      if (ov) { ov.textContent = 'Could not load game data: ' + err.message + '. Refresh and try again.'; ov.classList.add('on'); }
+      console.error('[loader] data download failed', err);
+    });
+    loadModule();
+  } catch (err) {
+    started = false;
+    var ov = document.getElementById('errOverlay');
+    if (ov) { ov.textContent = 'Could not start the game: ' + err.message; ov.classList.add('on'); }
+    console.error('[loader] start failed', err);
+  }
+};
+document.getElementById('loadFly').addEventListener('click', window.gdStart);
 document.getElementById('clearBtn').addEventListener('click', function (e) {
   e.preventDefault();
   e.stopPropagation();
