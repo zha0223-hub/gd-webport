@@ -288,6 +288,9 @@ html{background:#000;}body{margin:0;height:100%;color:#ddd;font-family:monospace
     <div id="bootbars"><div class="abtrack"><div class="abfill" id="bootFill"></div></div><span class="abpct" id="bootPct">0%</span></div>
     <div id="fps"><svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.2" y="2" width="13.6" height="9" rx="1.6" fill="none" stroke="#888" stroke-width="1.4"/><rect x="6.5" y="12" width="3" height="2" fill="#888"/><rect x="4.5" y="14.2" width="7" height="1.3" rx="0.6" fill="#888"/></svg><span id="fpsval">-- fps</span></div>
     <button id="fsBtn" type="button">Fullscreen</button>
+    <button id="backupBtn" type="button" title="Download a backup of saved game data">Backup</button>
+    <button id="restoreBtn" type="button" title="Restore saved game data from a backup">Restore</button>
+    <input id="restoreFile" type="file" accept="application/json,.json" hidden>
     <button id="clearBtn" type="button" title="Delete saved progress and login">Clear cache</button>
     <span id="credit">from bog, &lt;3</span>
   </div>
@@ -371,6 +374,95 @@ function gdFmtSize(n) {
 }
 
 var GD_SIZE_HINT = { wasm: 69828965, data: 314500859 };
+
+function gdOpenSaveDB() {
+  return new Promise(function(resolve, reject) {
+    var req = indexedDB.open('gdwasm_saves', 1);
+    req.onupgradeneeded = function() {
+      if (!req.result.objectStoreNames.contains('files')) req.result.createObjectStore('files');
+    };
+    req.onsuccess = function() { resolve(req.result); };
+    req.onerror = function() { reject(req.error || new Error('Could not open save database')); };
+  });
+}
+function gdBytesToBase64(bytes) {
+  var binary = '', step = 0x8000;
+  for (var i = 0; i < bytes.length; i += step) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + step, bytes.length)));
+  }
+  return btoa(binary);
+}
+function gdBase64ToBytes(value) {
+  var binary = atob(value), bytes = new Uint8Array(binary.length);
+  for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+async function gdExportBackup() {
+  var db = await gdOpenSaveDB();
+  try {
+    var files = await new Promise(function(resolve, reject) {
+      var tx = db.transaction('files', 'readonly'), store = tx.objectStore('files');
+      var keysReq = store.getAllKeys(), valuesReq = store.getAll();
+      tx.oncomplete = function() {
+        var keys = keysReq.result || [], values = valuesReq.result || [], out = [];
+        for (var i = 0; i < keys.length; i++) {
+          var value = values[i];
+          var bytes = value instanceof ArrayBuffer ? new Uint8Array(value) : new Uint8Array(value.buffer || value);
+          out.push({ name: String(keys[i]), data: gdBytesToBase64(bytes) });
+        }
+        resolve(out);
+      };
+      tx.onerror = function() { reject(tx.error || new Error('Could not read saved data')); };
+      tx.onabort = function() { reject(tx.error || new Error('Backup read was cancelled')); };
+    });
+    if (!files.length) {
+      alert('There is no saved game data to back up yet. Play for a little while, then try again.');
+      return;
+    }
+    var backup = { format: 'gd-webport-save', version: 1, createdAt: new Date().toISOString(), files: files };
+    var blob = new Blob([JSON.stringify(backup)], { type: 'application/json' });
+    var url = URL.createObjectURL(blob), a = document.createElement('a');
+    a.href = url;
+    a.download = 'geometry-dash-backup-' + new Date().toISOString().slice(0, 10) + '.json';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+  } finally { db.close(); }
+}
+async function gdImportBackup(file) {
+  var parsed = JSON.parse(await file.text());
+  if (!parsed || parsed.format !== 'gd-webport-save' || parsed.version !== 1 || !Array.isArray(parsed.files)) {
+    throw new Error('That file is not a supported Geometry Dash backup.');
+  }
+  for (var i = 0; i < parsed.files.length; i++) {
+    if (!parsed.files[i] || typeof parsed.files[i].name !== 'string' || typeof parsed.files[i].data !== 'string') {
+      throw new Error('Backup contains an invalid save entry.');
+    }
+  }
+  if (!confirm('Restore ' + parsed.files.length + ' save file(s)? This will replace matching local save files.')) return;
+  var db = await gdOpenSaveDB();
+  try {
+    await new Promise(function(resolve, reject) {
+      var tx = db.transaction('files', 'readwrite'), store = tx.objectStore('files');
+      parsed.files.forEach(function(item) { store.put(gdBase64ToBytes(item.data), item.name); });
+      tx.oncomplete = resolve;
+      tx.onerror = function() { reject(tx.error || new Error('Could not restore save data')); };
+      tx.onabort = function() { reject(tx.error || new Error('Restore was cancelled')); };
+    });
+  } finally { db.close(); }
+  alert('Backup restored. The game will reload now.');
+  location.reload();
+}
+document.getElementById('backupBtn').addEventListener('click', function() {
+  gdExportBackup().catch(function(e) { alert('Backup failed: ' + e.message); });
+});
+document.getElementById('restoreBtn').addEventListener('click', function() {
+  document.getElementById('restoreFile').click();
+});
+document.getElementById('restoreFile').addEventListener('change', function(e) {
+  var file = e.target.files && e.target.files[0];
+  if (file) gdImportBackup(file).catch(function(err) { alert('Restore failed: ' + err.message); });
+  e.target.value = '';
+});
 
 function gdClearCache() {
   if (!confirm('Clear saved progress and login on this site?\nThe game reloads afterwards.')) return;
@@ -491,52 +583,18 @@ function scheduleSave(now) {
   if (gdSaveTimer) clearTimeout(gdSaveTimer);
   gdSaveTimer = setTimeout(function () {
     gdSaveTimer = null;
-    if (!now && Date.now() - gdLastSave < 180000) return;
+    if (!now && Date.now() - gdLastSave < 60000) return;
     gdLastSave = Date.now();
     try { if (Module._gd_request_save) Module._gd_request_save(); } catch (e) {}
-  }, now ? 0 : 4000);
+  }, now ? 0 : 1500);
 }
+// Request a save periodically while the game is running.
+setInterval(function () { scheduleSave(false); }, 30000);
 document.addEventListener('visibilitychange', function () {
   if (document.hidden) scheduleSave(true);
 });
-
-function gdProgressTick() {
-  if (!window.__gdLoadStarted || gdProgDone) return;
-  if (gdAssetsFell && gdProg < 78) {
-    setProgress(gdProg + 0.35);
-  }
-}
-setInterval(gdProgressTick, 200);
-
-(function () {
-  var fpsEl = document.getElementById('fpsval');
-  var lastT = performance.now(), lastN = 0, primed = false;
-  function tick(now) {
-    if (now - lastT >= 500) {
-      if (!window.__gdRuntimeReady) {
-        lastT = now;
-        requestAnimationFrame(tick);
-        return;
-      }
-      var n = 0;
-      try { if (Module._gd_frames_get) n = Module._gd_frames_get() | 0; } catch (e) {}
-      if (n > 0) {
-        if (primed) fpsEl.textContent = Math.round((n - lastN) * 1000 / (now - lastT)) + ' fps';
-        lastN = n;
-        primed = true;
-        if (!window.__gdGotFrame) {
-          window.__gdGotFrame = true;
-          setProgress(100);
-        }
-      } else if (!primed) {
-        fpsEl.textContent = '-- fps';
-      }
-      lastT = now;
-    }
-    requestAnimationFrame(tick);
-  }
-  requestAnimationFrame(tick);
-})();
+window.addEventListener('pagehide', function () { scheduleSave(true); });
+window.addEventListener('beforeunload', function () { scheduleSave(true); });
 
 function restoreSaves(then) {
   var called = false;
