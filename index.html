@@ -224,6 +224,11 @@
         mergedDataBlob = new Blob([u8], { type: 'application/octet-stream' });
         if (window.forceDataDone) window.forceDataDone();
         return mergedDataBlob;
+      }).catch(err => {
+        // Do not cache a rejected promise: a later retry must fetch the chunks again.
+        dataFetchPromise = null;
+        mergedDataBlob = null;
+        throw err;
       });
     }
     return dataFetchPromise;
@@ -580,6 +585,7 @@ var Module = {
       success(r.instance, r.module);
     }).catch(function (err) {
       say('[wasm] split load failed: ' + err);
+      showLoaderError('Could not load the game engine: ' + (err && err.message ? err.message : err));
     });
     return {};
   },
@@ -637,6 +643,18 @@ var Module = {
   }
 };
 
+function showLoaderError(message) {
+  var ov = document.getElementById('errOverlay');
+  if (ov) {
+    ov.textContent = message + ' Refresh the page and try Load again.';
+    ov.classList.add('on');
+    ov.style.cursor = 'pointer';
+    ov.title = 'Click to refresh';
+    ov.onclick = function () { location.reload(); };
+  }
+  console.error('[loader]', message);
+}
+
 var started = false;
 window.gdStart = function gdStart() {
   if (started) return;
@@ -679,15 +697,14 @@ window.gdStart = function gdStart() {
       .catch(function (e) {
         say('failed to load gd_web.js: ' + e);
         forceAssetsDone();
+        showLoaderError('Could not download the game script: ' + (e && e.message ? e.message : e));
       });
   }
 
   try {
     window.__loadMergedData().catch(function (err) {
       started = false;
-      var ov = document.getElementById('errOverlay');
-      if (ov) { ov.textContent = 'Could not load game data: ' + err.message + '. Refresh and try again.'; ov.classList.add('on'); }
-      console.error('[loader] data download failed', err);
+      showLoaderError('Could not load game data: ' + (err && err.message ? err.message : err));
     });
     loadModule();
   } catch (err) {
@@ -938,7 +955,15 @@ document.addEventListener('keydown', function (e) {
   }
 
   window.addEventListener('error', function(e) {
-    if (e && e.message && /JSPI|WebAssembly|wasm|memory/i.test(String(e.message))) err('Runtime error: ' + e.message);
+    if (e && e.message && /JSPI|WebAssembly|wasm|memory/i.test(String(e.message))) {
+      err('Runtime error: ' + e.message);
+      showLoaderError('Game runtime error: ' + e.message);
+    }
+  });
+  window.addEventListener('unhandledrejection', function(e) {
+    var reason = e && e.reason;
+    var message = reason && reason.message ? reason.message : String(reason || 'Unknown error');
+    showLoaderError('Game loading failed: ' + message);
   });
 })();
 </script>
