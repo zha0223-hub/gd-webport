@@ -660,7 +660,13 @@ window.gdStart = function gdStart() {
   if (started) return;
   started = true;
   window.__gdLoadStarted = true;
-  resetProgress();
+  try {
+    resetProgress();
+  } catch (err) {
+    started = false;
+    showLoaderError('Could not initialise the loading screen: ' + (err && err.message ? err.message : err));
+    return;
+  }
   var startEl = document.getElementById('start');
   var flyEl = document.getElementById('logoFly');
   var s = 0.32;
@@ -690,9 +696,12 @@ window.gdStart = function gdStart() {
         return r.text();
       })
       .then(function (code) {
-        var s = document.createElement('script');
-        s.textContent = code;
-        document.body.appendChild(s);
+        var scriptElement = document.createElement('script');
+        scriptElement.textContent = code;
+        scriptElement.onerror = function (event) {
+          showLoaderError('The Geometry Dash engine script could not execute.');
+        };
+        document.body.appendChild(scriptElement);
       })
       .catch(function (e) {
         say('failed to load gd_web.js: ' + e);
@@ -955,12 +964,13 @@ document.addEventListener('keydown', function (e) {
   }
 
   window.addEventListener('error', function(e) {
-    if (e && e.message && /JSPI|WebAssembly|wasm|memory/i.test(String(e.message))) {
-      err('Runtime error: ' + e.message);
-      showLoaderError('Game runtime error: ' + e.message);
-    }
+    if (!window.__gdLoadStarted) return;
+    var message = e && e.message ? e.message : 'A script failed to execute';
+    err('Startup error: ' + message);
+    showLoaderError('Startup error: ' + message);
   });
   window.addEventListener('unhandledrejection', function(e) {
+    if (!window.__gdLoadStarted) return;
     var reason = e && e.reason;
     var message = reason && reason.message ? reason.message : String(reason || 'Unknown error');
     showLoaderError('Game loading failed: ' + message);
